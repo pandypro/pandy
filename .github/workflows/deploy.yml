@@ -19,8 +19,8 @@ jobs:
 
       - name: Deploy to production
         run: |
-          ssh -o StrictHostKeyChecking=yes ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} "
-            cd ${{ secrets.APP_PATH }} &&
+          ssh -o StrictHostKeyChecking=yes ${{ vars.SSH_USER }}@${{ vars.SSH_HOST }} "
+            cd ${{ vars.APP_PATH }} &&
             echo '🚀 Iniciando deploy...' &&
             echo '🛑 Parando containers Docker...' &&
             docker stop \$(docker ps -q) 2>/dev/null || true &&
@@ -39,23 +39,23 @@ jobs:
         run: |
           echo "⏳ Aguardando aplicação inicializar..."
           sleep 30
-          
+
           echo "🩺 Testando conectividade HTTP..."
-          if curl -f -s http://${{ secrets.SSH_HOST }}/health > /dev/null; then
+          if curl -f -s http://${{ vars.SSH_HOST }}/health > /dev/null; then
             echo "✅ Aplicação está respondendo!"
-            echo "🌐 Acesse: http://${{ secrets.SSH_HOST }}"
+            echo "🌐 Acesse: http://${{ vars.SSH_HOST }}"
           else
             echo "⚠️ Aplicação não está respondendo ainda - pode precisar de mais tempo"
-            echo "📋 Para verificar: ssh ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'cd ${{ secrets.APP_PATH }} && make logs'"
+            echo "📋 Para verificar: ssh ${{ vars.SSH_USER }}@${{ vars.SSH_HOST }} 'cd ${{ vars.APP_PATH }} && make logs'"
           fi
 
       - name: Show deployment info
         if: success()
         run: |
           echo "🎉 Deploy realizado com sucesso!"
-          echo "📍 Servidor: ${{ secrets.SSH_HOST }}"
-          echo "📁 Caminho: ${{ secrets.APP_PATH }}"
-          echo "🌐 URL: http://${{ secrets.SSH_HOST }}"
+          echo "📍 Servidor: ${{ vars.SSH_HOST }}"
+          echo "📁 Caminho: ${{ vars.APP_PATH }}"
+          echo "🌐 URL: http://${{ vars.SSH_HOST }}"
           echo ""
           echo "🔧 Comandos úteis:"
           echo "   • Ver logs: make logs"
