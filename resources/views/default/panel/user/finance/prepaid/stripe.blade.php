@@ -415,21 +415,24 @@
             async function handleSubmit(e) {
                 e.preventDefault();
                 setLoading(true);
+
                 const secret = "{{ $paymentIntent['client_secret'] }}";
                 let url = `{{ route('dashboard.user.payment.prepaid.checkout', ['gateway' => ':gateway']) }}`;
                 url = url.replace(':gateway', 'stripe');
+
                 if (typeof rewardful !== 'undefined') {
                     rewardful('ready', function() {
                         if (Rewardful.referral) {
-                            url =
-                                `{{ route('dashboard.user.payment.prepaid.checkout', ['gateway' => ':gateway'], ['referral' => ':referral']) }}`;
+                            url = `{{ route('dashboard.user.payment.prepaid.checkout', ['gateway' => ':gateway'], ['referral' => ':referral']) }}`;
                             url = url.replace(':referral', Rewardful.referral);
                             url = url.replace(':gateway', 'stripe');
                         }
                     });
                 }
-                const confirmParams = {
-                    elements,
+
+                const confirmFunction = secret.startsWith("set") ? stripe.confirmSetup : stripe.confirmPayment;
+                const {error} = await confirmFunction({
+                    elements: elements,
                     confirmParams: {
                         return_url: url,
                         payment_method_data: {
@@ -447,19 +450,16 @@
                             }
                         },
                     },
-                };
-                if (!secret.startsWith("set")) {
-                    const error = await stripe.confirmPayment(confirmParams);
-                } else {
-                    const error = await stripe.confirmSetup(confirmParams);
+                });
+
+                if (error) {
+                    if (error.type === "invalid_request_error" && error.message.startsWith("As per Indian regulations,")) {
+                        $('#addressModal').modal('show');
+                    } else {
+                        showMessage(error.message);
+                    }
                 }
-                const confirmFunction = secret.startsWith("set") ? stripe.confirmSetup : stripe.confirmPayment;
-                const error = await confirmFunction(confirmParams);
-                if (error.error.type === "invalid_request_error" && error.error.message.startsWith("As per Indian regulations,")) {
-                    $('#addressModal').modal('show');
-                } else {
-                    showMessage(error.error.message);
-                }
+
                 setLoading(false);
             }
             async function checkStatus() {

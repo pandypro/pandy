@@ -561,11 +561,45 @@ class StripeService
                     $subscription->save();
                 }
 
+                $clientSecret = null;
+                if ($plan->trial_days != 0) {
+                    // Trial mode - use setup intent
+                    if ($newSubscription->pending_setup_intent) {
+                        $clientSecret = $stripe->setupIntents->retrieve($newSubscription->pending_setup_intent, [])->client_secret;
+                    }
+                } else {
+                    // Regular mode - try to get payment intent from invoice
+                    $invoicePaymentIntent = $newSubscription->latest_invoice?->payment_intent;
+
+                    if ($invoicePaymentIntent && is_object($invoicePaymentIntent)) {
+                        $clientSecret = $invoicePaymentIntent->client_secret;
+                    } elseif ($invoicePaymentIntent && is_string($invoicePaymentIntent)) {
+                        $clientSecret = $stripe->paymentIntents->retrieve($invoicePaymentIntent)->client_secret;
+                    } else {
+                        // Invoice doesn't have a PaymentIntent - create one manually
+                        $manualPaymentIntent = PaymentIntent::create([
+                            'amount'                    => $newDiscountedPriceCents,
+                            'currency'                  => $currency,
+                            'customer'                  => $user->stripe_id,
+                            'description'               => 'First payment for subscription: ' . $plan->name,
+                            'automatic_payment_methods' => [
+                                'enabled' => true,
+                            ],
+                            'metadata' => [
+                                'stripe_subscription_id' => $newSubscription->id,
+                                'subscription_id' => $subscription->id, // ID interno da subscription no banco
+                                'product_id' => $product->product_id,
+                                'price_id'   => $product->price_id,
+                                'plan_id'    => $plan->id,
+                            ],
+                        ]);
+                        $clientSecret = $manualPaymentIntent->client_secret;
+                    }
+                }
+
                 $paymentIntent = [
                     'subscription_id' => $newSubscription->id,
-                    'client_secret'   => ($plan->trial_days != 0)
-                        ? $stripe->setupIntents->retrieve($newSubscription->pending_setup_intent, [])->client_secret
-                        : $newSubscription->latest_invoice?->payment_intent?->client_secret,
+                    'client_secret'   => $clientSecret,
                     'trial'       => ($plan->trial_days != 0),
                     'currency'    => $currency,
                     'amount'      => $newDiscountedPriceCents,
@@ -577,7 +611,6 @@ class StripeService
             return view('panel.user.finance.subscription.' . self::$GATEWAY_CODE, compact('plan', 'newDiscountedPrice', 'taxValue', 'taxRate', 'gateway', 'paymentIntent', 'product'));
         } catch (Exception $ex) {
             DB::rollBack();
-            Log::error(self::$GATEWAY_CODE . '-> subscribe(): ' . $ex->getMessage());
 
             return back()->with(['message' => Str::before($ex->getMessage(), ':'), 'type' => 'error']);
         }
@@ -625,7 +658,18 @@ class StripeService
             if ($subscription || ($intent?->client_secret == $clientSecret && $intent?->status == 'succeeded')) {
                 self::cancelAllSubscriptions();
 
+                // Try to get subscription from metadata first
+                if (!$subscription && $intent && isset($intent->metadata->subscription_id)) {
+                    $subscription = Subscriptions::find($intent->metadata->subscription_id);
+                }
+
+                // Fallback to finding by status
                 $subscription = $subscription ?: Subscriptions::where('paid_with', self::$GATEWAY_CODE)->where(['user_id' => $user->id, 'stripe_status' => 'AwaitingPayment'])->latest()->first();
+
+                if (!$subscription) {
+                    Log::error(self::$GATEWAY_CODE . '-> subscribeCheckout(): Subscription not found for user ' . $user->id);
+                    return back()->with(['message' => __('Subscription not found!'), 'type' => 'error']);
+                }
                 $planId = $subscription->plan_id;
                 $plan = Plan::where('id', $planId)->first();
                 $total = $plan->price;
@@ -659,6 +703,12 @@ class StripeService
                 $subscription->coupon = $couponID;
                 $subscription->total_amount = $total;
                 $subscription->save();
+
+                Log::info(self::$GATEWAY_CODE . '-> subscribeCheckout(): Subscription updated successfully', [
+                    'subscription_id' => $subscription->id,
+                    'stripe_id' => $subscription->stripe_id,
+                    'new_status' => $subscription->stripe_status,
+                ]);
                 // save the order
                 $order = new UserOrder;
                 $order->order_id = $subscription->stripe_id;
@@ -681,7 +731,14 @@ class StripeService
                 // }
                 // inform the admin
                 CreateActivity::for($user, __('Subscribed to'), $plan->name . ' ' . __('Plan'));
-                EmailPaymentConfirmation::create($user, $plan)->send();
+
+                // Send email outside transaction to prevent rollback on email failure
+                try {
+                    EmailPaymentConfirmation::create($user, $plan)->send();
+                } catch (Exception $emailEx) {
+                    Log::warning(self::$GATEWAY_CODE . '-> subscribeCheckout(): Failed to send confirmation email: ' . $emailEx->getMessage());
+                }
+
                 \App\Models\Usage::getSingle()->updateSalesCount($total);
             } else {
                 Log::error("StripeController::subscribeCheckout() - Invalid $intentType");
@@ -915,7 +972,14 @@ class StripeService
                     dispatch(new CancelAwaitingPaymentSubscriptions($stripe, $waitingSubs));
                 }
                 CreateActivity::for($user, __('Purchased'), $plan->name . ' ' . __('Plan'));
-                EmailPaymentConfirmation::create($user, $plan)->send();
+
+                // Send email outside transaction to prevent rollback on email failure
+                try {
+                    EmailPaymentConfirmation::create($user, $plan)->send();
+                } catch (Exception $emailEx) {
+                    Log::warning(self::$GATEWAY_CODE . '-> prepaidCheckout(): Failed to send confirmation email: ' . $emailEx->getMessage());
+                }
+
                 \App\Models\Usage::getSingle()->updateSalesCount($total);
             } catch (Exception $th) {
                 DB::rollBack();
